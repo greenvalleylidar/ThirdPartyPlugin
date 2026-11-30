@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "lidar360-plugin",
-  "version": "1.2.0",
+  "version": "1.0.0",
   "description": "LiDAR point cloud processing expert for LiDAR360: classification, terrain/DEM, forestry, and full workflow guidance.",
   "author": {
     "name": "Lidar360",
