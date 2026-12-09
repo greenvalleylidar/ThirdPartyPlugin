@@ -1,12 +1,12 @@
 ---
 name: lidar360-router
-description: 首次连接 LiDAR360 时使用，实现跨版本兼容以及多实例支持。
+description: 连接 Windows 上运行的 LiDAR360，选择窗口，加载配套业务 Skill 并调用 MCP 网关。
 ---
-## **首次连接 LiDAR360**
-
-在本次对话中首次连接 LiDAR360 时执行：
-
-1. 运行 `router.py instances` 检查正在运行的实例，没有结果时，提示用户检查 **LiDAR360 是否已打开**，某个实例返回 `unsupported_version` 时，提示该实例的软件版本过低，并继续查看其他可用实例。
-2. **选择窗口。** 只有一个可用窗口时，直接连接。有多个时，列出每个窗口对应的图层名和文件路径，请用户选择。这些信息用于辨认窗口；用户问“当前选中了哪个图层”时，以业务 Skill 查询到的选择状态为准。
-3. 选定窗口后，如果 `update_notice` 有内容，就把更新建议告诉用户。然后读取 `skill_entry` 指向的 Skill，后续操作都使用这个窗口的 `mcp_url`。
-4. **调用失败时，先确认窗口还在。** 重新运行 `router.py instances`，查找刚才使用的 `instance_id`。如果找不到，告诉用户“刚才连接的 LiDAR360 窗口已不可用”，请用户重新选择。如果还能找到，就保留原始报错，继续排查。不要自动切换到其他窗口重试。
+首次连接请从本 Skill 所在目录运行 python scripts/router.py instances。
+没有可用实例时展示具体原因，提示打开软件后再次检测。一个 ready 实例直接使用；多个时展示图层名、文件路径及 PID，请用户选择。
+如果你是workbuddy，使用serve命令，不要使用start，否则使用默认的start。
+运行 python scripts/router.py start <instance_id>。保存返回的 session_id、mcp_url、cli 和 skill_entry，读取 skill_entry。模块、参考文档和业务脚本均从该文件所在目录解析。
+执行任务前使用返回的 cli，以 -url <mcp_url> get_tool_schema <工具名> 获取实时参数。遵循软件 Skill 的预检查、数据写入确认和结果核验要求。
+软件 Skill 要求调用 mcp_proxy 时，运行 python scripts/router.py call <session_id> <工具名>，从标准输入传入 UTF-8 JSON 参数对象（无参数用 {}）。包含中文时确保宿主向管道写入 UTF-8。每个调用等待实际结果；复用 start 返回的会话，不为每一步重启网关。
+检查退出码、JSON-RPC error、result.isError 和业务 code。结果未知时核对输出，禁止自动重发。连接失败时报告原始错误，不换 CLI 执行业务。
+切换窗口或结束任务时运行 python scripts/router.py stop <session_id>，切换后对新窗口重新 start。

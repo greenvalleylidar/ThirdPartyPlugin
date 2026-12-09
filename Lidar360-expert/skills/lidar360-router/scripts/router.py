@@ -1,38 +1,25 @@
-"""列出 Windows 上正在运行的 LiDAR360 实例并读取其状态。"""
+"""Discover LiDAR360 windows and run session-bound MCP gateway calls on Windows."""
 import argparse
+import ctypes
+from contextlib import redirect_stderr
 import ipaddress
 import json
-from pathlib import Path
+import os
+import queue
 import re
+import secrets
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import tempfile
+import threading
+import time
+import traceback
+from ctypes import wintypes
+from multiprocessing.connection import Client, PipeConnection
+from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[3]
-BUNDLED = PACKAGE / "skills/lidar360"
-CLI = BUNDLED / "scripts/mcp-tool.exe"
-
-
-def version_parts(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", value):
-        return None
-    parts = tuple(map(int, value.split(".")))
-    return parts + (0,) * (4 - len(parts))
-
-
-def load_compatibility(path=PACKAGE / "compatibility.json"):
-    try:
-        config = json.loads(path.read_text(encoding="utf-8-sig"))
-        target = version_parts(config["target_software_version"])
-        minimum = version_parts(config["minimum_software_version"])
-        if not target or not minimum or minimum > target:
-            raise ValueError("请检查目标版本和最低版本")
-        return target, minimum
-    except FileNotFoundError:
-        raise
-    except (KeyError, TypeError, ValueError, OSError) as exc:
-        raise ValueError(f"无法读取版本配置 {path}：{exc}") from exc
-
+ERRORS = (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError)
 
 def run(argv, timeout=10):
     result = subprocess.run(argv, capture_output=True, timeout=timeout, check=True)
@@ -67,8 +54,8 @@ def candidates(rows, sockets):
             yield owners[fields[4]], f"http://{host}:{port}/mcp"
 
 
-def data(url, tool):
-    reply = json.loads(run([CLI, "-url", url, "call_tool", tool, "{}"]))
+def data(cli, url, tool):
+    reply = json.loads(run([cli, "-url", url, "call_tool", tool, "{}"]))
     body = reply.get("structuredContent")
     if body is None and reply.get("content"):
         body = json.loads(reply["content"][0]["text"])
@@ -77,82 +64,269 @@ def data(url, tool):
     return body.get("data") or {}
 
 
-def resolve(version, install, compatibility):
-    target, minimum = compatibility
-    numbers = version_parts(version)
-    if numbers is None:
-        return "unknown_version", None, None
-    if numbers < minimum:
-        return "unsupported_version", None, "请更新 LiDAR360 软件"
-    notice = None
-    if numbers == target:
-        root = BUNDLED
-    else:
-        notice = "请检查插件更新" if numbers > target else "建议更新 LiDAR360 软件"
-        if not install or not Path(install).is_absolute():
-            return "missing_install_dir", None, notice
-        root = Path(install) / "Agent/skills/lidar360"
-    entry = root / "SKILL.md"
-    if not entry.is_file() or not (root / "scripts/mcp-tool.exe").is_file():
-        return "missing_skill_or_cli", str(entry), notice
-    return "ready", str(entry), notice
+def instances():
+    config = json.loads((PACKAGE / "compatibility.json").read_text(encoding="utf-8-sig"))
+    minimum = tuple(map(int, config["minimum_software_version"].split(".")))
+    rows = processes()
+    endpoints = list(candidates(rows, run(["netstat.exe", "-ano", "-p", "tcp"])))
+    result = []
+    for proc in rows:
+        pid = proc["pid"]
+        base = dict(pid=pid, software_version=proc.get("version"), status="missing_install_dir")
+        if not proc.get("path"):
+            result.append(base)
+            continue
+        install = Path(proc["path"]).parent
+        skill = install / "Agent/skills/lidar360"
+        base.update(install_dir=str(install), skill_entry=str(skill / "SKILL.md"),
+                    cli=str(skill / "scripts/mcp-tool.exe"),
+                    gateway=str(install / "Agent/gvagent/bundled/gvagent-runtime.exe"))
+        version = proc.get("version") or ""
+        if not re.fullmatch(r"\d+(\.\d+){2,3}", version):
+            result.append(dict(base, status="unknown_version"))
+            continue
+        if tuple((list(map(int, version.split("."))) + [0])[:4]) < minimum:
+            result.append(dict(base, status="unsupported_version"))
+            continue
+        missing = [base[k] for k in ("skill_entry", "cli", "gateway") if not Path(base[k]).is_file()]
+        if missing:
+            result.append(dict(base, status="missing_files", missing=missing))
+            continue
+        found = False
+        for owner, url in endpoints:
+            if owner["pid"] != pid:
+                continue
+            try:
+                data(base["cli"], url, "platform-lidar360_software_information")
+            except ERRORS:
+                try:
+                    if not re.search(r"\bplatform-[\w-]+", run([base["cli"], "-url", url, "list_tools"])):
+                        continue
+                except ERRORS:
+                    continue
+            try:
+                layer = data(base["cli"], url, "platform-get_project_context").get("selected_layer_id")
+            except ERRORS:
+                layer = None
+            layer = layer if isinstance(layer, dict) else {}
+            result.append(dict(base, status="ready", mcp_url=url, layer_name=layer.get("Name"),
+                               layer_path=layer.get("filePath"), instance_id=f'{pid}-{proc["started"]}-{url}'))
+            found = True
+        if not found:
+            result.append(dict(base, status="unavailable"))
+    return result
 
 
-def inspect(candidate, compatibility):
-    proc, url = candidate
-    errors = (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError)
+def address(session):
+    if not re.fullmatch("[0-9a-f]{32}", session):
+        raise ValueError("Invalid session ID")
+    return r"\\.\pipe\lidar360-router-" + session
+
+
+def listen(session):
+    # Explicit user SID, protected DACL, local clients only.
+    import csv
+    sid = next(csv.reader([run(["whoami.exe", "/user", "/fo", "csv", "/nh"]).strip()]))[-1]
+    if not re.fullmatch(r"S-\d+(?:-\d+)+", sid):
+        raise ValueError("Cannot identify Windows user")
+    class Attributes(ctypes.Structure):
+        _fields_ = [("length", wintypes.DWORD), ("descriptor", ctypes.c_void_p),
+                    ("inherit", wintypes.BOOL)]
+    descriptor = ctypes.c_void_p()
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            f"D:P(A;;GA;;;{sid})", 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    attr = Attributes(ctypes.sizeof(Attributes), descriptor, False)
+    kernel.CreateNamedPipeW.restype = wintypes.HANDLE
     try:
-        info = data(url, "platform-lidar360_software_information")
-    except errors:
+        handle = kernel.CreateNamedPipeW(address(session), 0x40000003, 0x0e, 1,
+                                          65536, 65536, 1000, ctypes.byref(attr))
+    finally:
+        kernel.LocalFree(descriptor)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return PipeConnection(handle)
+
+
+def emit(obj):
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
+
+
+def log_path(session):
+    address(session)
+    return Path(tempfile.gettempdir()) / f"lidar360-router-{session}.log"
+
+
+def run_worker(row, session):
+    path = log_path(session)
+    with path.open("a", encoding="utf-8", buffering=1) as log, redirect_stderr(log):
         try:
-            if not re.search(r"\bplatform-[\w-]+", run([CLI, "-url", url, "list_tools"])):
-                # 工具列表的顺序可能变化，按 LiDAR360 工具标识判断。
-                raise ValueError("未识别到 LiDAR360 MCP 工具")
-        except errors:
-            return None
-        info = {}
-    version = str(info.get("version") or proc.get("version") or "").strip()
-    install = info.get("install_dir") or (str(Path(proc["path"]).parent) if proc.get("path") else None)
-    status, entry, notice = resolve(version, install, compatibility)
-    try:
-        layer = data(url, "platform-get_project_context").get("selected_layer_id") or {}
-    except errors:
-        layer = {}
-    if not isinstance(layer, dict):
-        layer = {}
-    return dict(instance_id=f'{proc["pid"]}-{proc["started"]}-{url}', pid=proc["pid"],
-                mcp_url=url, software_version=version, version_source="mcp" if info.get("version") else "executable" if version else None,
-                install_dir=install, status=status, skill_entry=entry, update_notice=notice,
-                layer_name=layer.get("Name"), layer_path=layer.get("filePath"))
+            worker(row, session, log)
+        except Exception as exc:
+            traceback.print_exc()
+            emit(dict(error=str(exc) or type(exc).__name__, session_id=session, log_path=str(path)))
+            return 1
+        except KeyboardInterrupt:
+            traceback.print_exc()
+            return 130
+    return 0
+
+
+def worker(row, session, log):
+    import _winapi
+    runtime = Path(row["gateway"])
+    env = dict(os.environ, PI_CONFIG_DIR=str(runtime.parent / "config"), MCP_URL=row["mcp_url"])
+    with tempfile.TemporaryDirectory(prefix="lidar360-router-") as state:
+        proc = subprocess.Popen([runtime, "mcp-gateway", "--software", "lidar360", "--mcp-name",
+            "lidar360", "--mcp-url", row["mcp_url"], "--mcp-binding-mode", "disabled",
+            "--data-dir", state], cwd=runtime.parent.parent, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
+        replies = queue.Queue()
+        def read():
+            try:
+                for line in proc.stdout:
+                    try:
+                        replies.put(json.loads(line))
+                    except ValueError:
+                        continue
+            finally:
+                replies.put(None)
+        threading.Thread(target=read, daemon=True).start()
+        seq = 0
+        def send(msg):
+            proc.stdin.write((json.dumps(dict(jsonrpc="2.0", **msg)) + "\n").encode())
+            proc.stdin.flush()
+        def request(method, params, timeout=None):
+            nonlocal seq
+            seq += 1
+            send(dict(id=seq, method=method, params=params))
+            while True:
+                reply = replies.get(timeout=timeout)
+                if reply is None:
+                    raise EOFError(f"Gateway disconnected; exit code: {proc.poll()}")
+                if reply.get("id") == seq:
+                    return reply
+        try:
+            init = request("initialize", dict(protocolVersion="2025-03-26", capabilities={},
+                           clientInfo=dict(name="lidar360-router", version="1")), 15)
+            if "result" not in init:
+                raise ValueError(init)
+            send(dict(method="notifications/initialized"))
+            listing = request("tools/list", {}, 15)
+            if not any(t["name"] == "mcp_proxy" for t in listing.get("result", {}).get("tools", [])):
+                raise ValueError(f"mcp_proxy unavailable: {listing}")
+            with listen(session) as pipe:
+                emit(dict(row, session_id=session, gateway_pid=proc.pid, log_path=str(log_path(session))))
+                while proc.poll() is None:
+                    ov = _winapi.ConnectNamedPipe(pipe.fileno(), overlapped=True)
+                    while _winapi.WaitForSingleObject(ov.event, 1000) == 258:
+                        if proc.poll() is not None:
+                            ov.cancel()
+                            ov.GetOverlappedResult(True)
+                            return
+                    ov.GetOverlappedResult(True)
+                    try:
+                        msg = json.loads(pipe.recv_bytes())
+                        if msg["command"] == "stop":
+                            pipe.send_bytes(b'{"stopped":true}')
+                            return
+                        reply = request("tools/call", dict(name="mcp_proxy", arguments=dict(
+                            server_name="lidar360", tool_name=msg["tool"], params=msg["params"])))
+                        reply["log_path"] = str(log_path(session))
+                        pipe.send_bytes(json.dumps(reply).encode())
+                    except (EOFError, OSError, ValueError, KeyError) as exc:
+                        traceback.print_exc()
+                        try:
+                            pipe.send_bytes(json.dumps(dict(error=str(exc), outcome="unknown",
+                                                            log_path=str(log_path(session)))).encode())
+                        except OSError:
+                            pass
+                    finally:
+                        ctypes.windll.kernel32.FlushFileBuffers(wintypes.HANDLE(pipe.fileno()))
+                        ctypes.windll.kernel32.DisconnectNamedPipe(wintypes.HANDLE(pipe.fileno()))
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["instances"])
-    parser.parse_args()
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("instances")
+    for name in ("start", "serve"):
+        sub.add_parser(name).add_argument("instance")
+    for name in ("call", "stop", "_worker"):
+        p = sub.add_parser(name)
+        p.add_argument("session")
+        if name == "call":
+            p.add_argument("tool")
+    args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    try:
-        try:
-            compatibility = load_compatibility()
-            if not CLI.is_file():
-                raise FileNotFoundError(2, "找不到工具文件", str(CLI))
-        except FileNotFoundError as exc:
-            message = (
-                "当前脚本缺少完整插件环境。请查找完整插件包中的 lidar360-router Skill，"
-                "再运行其中的 scripts/router.py instances。"
-                f" 当前脚本路径：{Path(__file__).resolve()}；缺失文件路径：{exc.filename}"
-            )
-            print(json.dumps({"error": message}, ensure_ascii=False))
+    if args.command == "_worker":
+        return run_worker(json.loads(sys.stdin.buffer.readline()), args.session)
+    elif args.command == "instances":
+        rows = instances()
+        emit(dict(instances=rows, message=None if any(r["status"]=="ready" for r in rows)
+                  else "请打开 LiDAR360 或等待启动完成后再次检测，并检查各实例状态"))
+    elif args.command in ("start", "serve"):
+        row = next((r for r in instances() if r.get("instance_id")==args.instance), None)
+        if not row:
+            raise ValueError("实例已不可用，请重新选择")
+        session = secrets.token_hex(16)
+        if args.command == "serve":
+            return run_worker(row, session)
+        with log_path(session).open("ab") as log:
+            child = subprocess.Popen([sys.executable, __file__, "_worker", session],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+        child.stdin.write((json.dumps(row)+"\n").encode())
+        child.stdin.close()
+        line = child.stdout.readline()
+        child.stdout.close()
+        if not line:
+            raise RuntimeError(f"网关会话启动失败，日志：{log_path(session)}")
+        response = json.loads(line)
+        if "error" in response:
+            emit(response)
             return 1
-        endpoints = candidates(processes(), run(["netstat.exe", "-ano", "-p", "tcp"]))
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            rows = [row for row in pool.map(lambda item: inspect(item, compatibility), endpoints) if row]
-        print(json.dumps({"instances": rows}, ensure_ascii=False))
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False))
-        return 1
+        emit(response)
+    else:
+        params = json.loads(sys.stdin.buffer.read().decode("utf-8-sig")) if args.command=="call" else {}
+        if not isinstance(params, dict):
+            raise ValueError("参数应为 JSON 对象")
+        try:
+            connection = Client(address(args.session), family="AF_PIPE")
+        except OSError as exc:
+            raise RuntimeError(f"会话不可用：{exc}；日志：{log_path(args.session)}") from exc
+        with connection as pipe:
+            pipe.send_bytes(json.dumps(dict(command=args.command, tool=getattr(args,"tool",None),
+                                           params=params)).encode())
+            try:
+                reply = json.loads(pipe.recv_bytes())
+            except (EOFError,OSError):
+                raise RuntimeError(f"会话已断开，执行结果未知；日志：{log_path(args.session)}")
+            emit(reply)
+            result = reply.get("result", {})
+            if "error" in reply or result.get("isError"):
+                return 1
+            if args.command=="call":
+                body = result.get("structuredContent")
+                if body is None and result.get("content"):
+                    body = json.loads(result["content"][0]["text"])
+                if not isinstance(body,dict) or body.get("code") != 0:
+                    return 1
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        emit(dict(error=str(exc) or type(exc).__name__))
+        sys.exit(1)

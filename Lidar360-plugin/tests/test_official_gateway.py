@@ -9,12 +9,12 @@ import time
 
 ROOT = Path(__file__).resolve().parent / 'official-gateway-test'
 ROOT.mkdir(exist_ok=True)
-INSTALL = Path('D:/GreenValley Suite/LiDAR360/10.0.0.2/Agent/gvagent')
-URL = 'http://127.8.9.10:30000/mcp'
+INSTALL = Path(os.environ['LIDAR360_INSTALL_DIR']) / 'Agent/gvagent'
+URL = os.environ['MCP_URL']
 env = os.environ.copy()
 env['MCP_URL'] = URL
-exe = str(Path(__file__).resolve().parents[1] / 'package' / 'skills' / 'lidar360' / 'scripts' / 'mcp-tool.exe')
-schema_run = subprocess.run([exe, 'get_tool_schema', 'platform-get_project_context'], env=env, capture_output=True, timeout=10)
+exe = str(INSTALL.parent / 'skills' / 'lidar360' / 'scripts' / 'mcp-tool.exe')
+schema_run = subprocess.run([exe, '-url', URL, 'get_tool_schema', 'platform-get_project_context'], env=env, capture_output=True, timeout=10)
 schema = None
 if schema_run.returncode == 0:
     for encoding in ['utf-8', 'gb18030']:

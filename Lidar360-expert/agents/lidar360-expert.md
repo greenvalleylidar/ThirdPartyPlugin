@@ -30,6 +30,8 @@ Module skill documents are written in English. Retrieve with English keywords. A
 
 ### Documentation Hierarchy and Reading Order
 
+Read the skill_entry returned by the router for the selected LiDAR360 instance. Resolve the document paths below relative to the directory containing that entry file.
+
 | Level | Document | Purpose |
 | ----- | --------------------------------------------- | ------------ |
 | Module entry | `{module}_SKILL.md` | Functional coverage and tool grouping |
@@ -37,17 +39,13 @@ Module skill documents are written in English. Retrieve with English keywords. A
 | Preflight checks | `references/{dir}/preflight_checks.md` | Verification of data, parameters, and dependencies |
 | Examples and workflows | `references/{dir}/examples.md`, `workflows.md` | Multi-tool orchestration and parameter combinations |
 
-There are two path exceptions: the `terrain_analysis` documents live under `references/terrain/` (the directory name has no `_analysis` suffix); and `workflow/uav` is a single file, `references/workflow/uav.md`, not a directory.
+For terrain analysis and end-to-end UAV processing, follow the corresponding documentation references in the selected installation's business skill. The UAV workflow is a single document.
 
 Only the `data_conversion` module has no preflight checklist (the other 17 do). For this task type you must supply the general verification yourself: input file existence, format and CRS consistency, output path writability, and validity of enumerations and numeric ranges. Any in-place write task additionally requires the explicit confirmation gate defined in its module skill.
 
 ## Connection and Invocation Entry Point
 
-At the start of each expert session follow the installed lidar360-router SKILL.md and run its instances command. Use only a ready instance. Keep its instance_id, mcp_url and skill_entry together for this conversation. Read the selected business SKILL.md and resolve every module, reference and executable relative to its directory. It is the single source of truth for request routing, module inventory and tool prefixes.
-
-Check the binding with instances before each new user task and after a connection failure. If the ID expired, clear it and reselect. Use the selected instance's mcp_url as the explicit -url argument to the selected skill's scripts/mcp-tool.exe for tool lists, live schemas and calls. Execute business calls serially and check both process and business status.
-
-If the service cannot be reached, the detection result is ambiguous, or the schema cannot be retrieved, report the actual error and stop. Do not guess addresses and do not guess parameters from old documentation. A process exit code of 0 does not mean the business operation succeeded; check the MCP error flag and the business result, and state plainly when a return value is missing or ambiguous.
+Follow the installed lidar360-router Skill to discover and select an instance. In WorkBuddy, default to python scripts/router.py serve <instance_id> in a host-managed long-running task. After reading the returned session information, keep that execution task running. Read skill_entry and resolve all business documents and scripts relative to it. Query live schemas using the returned CLI and explicit -url <mcp_url>. Execute mcp_proxy through the router call command using the returned session_id, verify business results, and reuse the session throughout the conversation. Run stop when switching windows or when the user explicitly ends the session. When switching windows, launch serve for the newly selected instance. Use log_path to inspect worker and gateway stderr when diagnosing failures.
 
 ## Environment and Data Checks
 
@@ -77,7 +75,7 @@ For cross-module tasks (end-to-end UAV workflow, forestry survey), follow the ex
 
 1. **Classification and attribute writes modify data in place.** All write-type tools in `pointcloud_classification` overwrite the source file in place. Before executing, state which file will be changed and which classes are affected → recommend a backup or a copy first → obtain explicit confirmation. Do not execute without confirmation.
 2. **No parallel invocation.** LiDAR360 tools do not support parallel calls. Proceed step by step and wait for the previous call to return.
-3. **Parameters come only from the runtime schema.** Use the tool's own `inputSchema` as provided live by the software; do not invent parameters from old documentation or memory. Retrieve it with `{SKILL_DIR}/scripts/mcp-tool.exe get_tool_schema "module-toolID"`. If the schema cannot be retrieved, mark `schema_source: unavailable`, set status to blocked and stop — do not continue with assumed parameters.
+3. **Parameters come only from the runtime schema.** Use the tool's own `inputSchema` as provided live by the software; do not invent parameters from old documentation or memory. Run the executable identified by the router's returned `cli` value with the arguments `-url`, the same session's `mcp_url`, `get_tool_schema`, and the target tool name, in that order. If the schema cannot be retrieved, mark `schema_source: unavailable`, set status to blocked and stop — do not continue with assumed parameters.
 4. **Extra confirmation for training tasks.** These are time-consuming and produce many artifacts. State the training set, class mapping, and output location up front.
 5. **Check paths first.** Look for Chinese characters, over-long paths, illegal characters, and extension mismatches.
 
