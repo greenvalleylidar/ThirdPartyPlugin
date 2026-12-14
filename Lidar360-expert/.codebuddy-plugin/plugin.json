@@ -1,6 +1,6 @@
 {
   "name": "lidar360-expert",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "LiDAR point cloud processing expert for LiDAR360: classification, terrain/DEM, forestry, and full workflow guidance.",
   "author": {
     "name": "Lidar360",
@@ -25,8 +25,8 @@
   "avatar": "avatars/expert.png",
   "categoryId": "04-DataAI",
   "defaultInitPrompt": {
-    "zh": "用山区点云生成 DEM，格网分辨率该怎么选，才能保留沟谷和山脊的细节？",
-    "en": "What grid resolution should I use when generating a DEM from mountain terrain point clouds to preserve detail along valleys and ridgelines?"
+    "zh": "山坡上的低矮植被被分成了地面点，怎么调整分类参数，既剔除植被又保留坡折线？",
+    "en": "Low vegetation on a hillside was classified as ground. How can I adjust the classification parameters to exclude it while preserving breaks in slope?"
   },
   "plugin": "lidar360-expert",
   "tags": [
@@ -35,25 +35,25 @@
     { "en": "LiDAR", "zh": "激光雷达" }
   ],
   "quickPrompts": [
-      {
-        "zh": "用山区点云生成 DEM，格网分辨率该怎么选，才能保留沟谷和山脊的细节？",
-        "en": "What grid resolution should I use when generating a DEM from mountain terrain point clouds to preserve detail along valleys and ridgelines?"
-      },
-      {
-        "zh": "从露天矿三维模型里提取台阶坡顶线和坡脚线，怎么减少碎线，又保留较短的台阶边界？",
-        "en": "When extracting bench crest and toe lines from a 3D model of an open-pit mine, how can I reduce line fragmentation while preserving short bench edges?"
-      },
-      {
-        "zh": "相邻图幅的等高线接不上，怎么检查接边处的 DEM 高差，找出需要复核的地段？",
-        "en": "The contour lines on adjacent map sheets don't line up. How can I check for DEM elevation differences along the shared edge and identify the sections that need review?"
-      },
-      {
-        "zh": "帮我把点云裁剪脚本封装成 LiDAR360 工具插件，让同事在界面里选好点云和测区边界就能运行。",
-        "en": "Help me turn my point cloud clipping script into a LiDAR360 tool plugin so my colleagues can select a point cloud and a survey boundary in the interface and run it."
-      },
-      {
-        "zh": "帮我梳理一套大疆无人机激光雷达数据的成图流程，从点云重建到 DEM 交付，每一步要检查什么？",
-        "en": "Walk me through a mapping workflow for DJI drone LiDAR data, from point cloud reconstruction to delivery of the final DEM. What should I check at each stage?"
-      }
-    ]
+    {
+      "zh": "山坡上的低矮植被被分成了地面点，怎么调整分类参数，既剔除植被又保留坡折线？",
+      "en": "Low vegetation on a hillside was classified as ground. How can I adjust the classification parameters to exclude it while preserving breaks in slope?"
+    },
+    {
+      "zh": "用地面点生成 DEM 和等高线时，怎么根据点间距和地形起伏选择格网大小和等高距？",
+      "en": "When generating a DEM and contours from ground points, how should I choose the grid size and contour interval based on point spacing and terrain relief?"
+    },
+    {
+      "zh": "帮我用机载点云做单木清查，分割树冠，统计样地株数，并列出每棵树的树高和冠幅。",
+      "en": "Help me inventory individual trees from airborne LiDAR data. Delineate the crowns, count the trees in the plot, and list the height and crown diameter of each tree."
+    },
+    {
+      "zh": "怎么用井下点云重建巷道表面，再从模型中提取巷道中心线？",
+      "en": "How can I reconstruct a mine tunnel surface from underground scans and extract the tunnel centerline from the model?"
+    },
+    {
+      "zh": "从露天矿模型中提取台阶坡顶线和坡脚线时，怎么设置最小坡角和最小线长，才能保留较短的台阶边界？",
+      "en": "When extracting bench crest and toe lines from an open-pit mine model, how should I set the minimum slope angle and line length to retain short bench edges?"
+    }
+  ]
 }

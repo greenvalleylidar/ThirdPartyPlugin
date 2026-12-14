@@ -1,0 +1,43 @@
+{
+  "name": "lidar360-dev-expert",
+  "version": "1.0.0",
+  "description": "",
+  "author": {
+    "name": "Lidar360",
+    "email": "greenvalleylidar@gmail.com"
+  },
+  "agents": ["./agents/lidar360-dev-expert.md"],
+  "skills": ["./skills/lidar360-router"],
+  "expertType": "agent",
+  "agentName": "lidar360-dev-expert",
+  "displayName": {
+    "en": "",
+    "zh": "小土"
+  },
+  "profession": {
+    "en": "",
+    "zh": ""
+  },
+  "displayDescription": {
+    "en": "",
+    "zh": ""
+  },
+  "avatar": "avatars/expert.png",
+  "categoryId": "",
+  "defaultInitPrompt": {
+    "zh": "",
+    "en": ""
+  },
+  "plugin": "lidar360-dev-expert",
+  "tags": [
+    { "en": "", "zh": "" },
+    { "en": " ", "zh": "" },
+    { "en": "", "zh": "" }
+  ],
+  "quickPrompts": [
+      {
+        "zh": "",
+        "en": ""
+      }
+    ]
+}
